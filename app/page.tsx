@@ -95,6 +95,8 @@ export default function App() {
   const [stuckLevel, setStuckLevel] = useState(0);
   const [firstActionInput, setFirstActionInput] = useState("");
   const [continueMode, setContinueMode] = useState(false);
+  const [continuationFocus, setContinuationFocus] = useState(false);
+  const [breakMode, setBreakMode] = useState(false);
   const [timeAvailable, setTimeAvailable] = useState<number | null>(null);
   const [energy, setEnergy] = useState<"low" | "okay" | "high" | null>(null);
 
@@ -132,10 +134,18 @@ export default function App() {
   useEffect(() => {
     if (phase !== "focus") return;
 
-    if (secondsLeft <= 0) {
-      setPhase("done");
-      return;
-    }
+   if (secondsLeft <= 0) {
+  if (breakMode) {
+    setBreakMode(false);
+    setPhase("next");
+  } else {
+    setContinuationFocus(false);
+    setContinueMode(false);
+    setPhase("done");
+  }
+
+  return;
+}
 
     const timer = window.setInterval(() => {
       setSecondsLeft((value) => Math.max(0, value - 1));
@@ -211,32 +221,68 @@ setInput("");
   function startFocus() {
   if (!currentTask || !firstActionInput.trim()) return;
 
+  setContinuationFocus(false);
+  setContinueMode(false);
+  setBreakMode(false);
   setSecondsLeft(minutes * 60);
   setPhase("focus");
 }
 
-  function completeTask() {
-    if (!currentTask) return;
+ function completeTask() {
+  if (!currentTask) return;
 
-    setTasks((old) =>
-      old.map((task) =>
-        task.id === currentTask.id
-          ? {
-              ...task,
-              completed: false,
-            }
-          : task,
-      ),
-    );
+  setTasks((old) =>
+    old.map((task) =>
+      task.id === currentTask.id
+        ? {
+            ...task,
+            completed: true,
+          }
+        : task,
+    ),
+  );
 
-    setPhase("done");
+  const remaining = tasks.filter(
+    (task) =>
+      !task.completed &&
+      task.id !== currentTask.id,
+  );
+
+  const selected = chooseNextTask(remaining);
+
+  if (selected) {
+    setCurrentTask(selected);
+    setMinutes(10);
+    setSecondsLeft(10 * 60);
+    setStuckLevel(0);
+    setFirstActionInput("");
+    setPhase("next");
+  } else {
+    setCurrentTask(null);
+    setPhase("home");
   }
- function continueFocus(time:number) {
+}
+function notYet() {
+  if (!currentTask) return;
+
+  setBreakMode(true);
+  setPhase("done");
+}
+function startBreak(minutes: number) {
+  setBreakMode(true);
+  setMinutes(minutes);
+  setSecondsLeft(minutes * 60);
+  setPhase("focus");
+}
+function continueFocus(time: number) {
+  setContinuationFocus(true);
   setMinutes(time);
   setSecondsLeft(time * 60);
-  setContinueMode(true);
+  setContinueMode(false);
+  setBreakMode(false);
   setPhase("focus");
-} 
+}
+ 
 
   function nextTask() {
     const remaining = tasks.filter(
@@ -447,7 +493,7 @@ setInput("");
           }}
           className="text-[15px] font-semibold tracking-[-0.03em]"
         >
-          start<span style={{ color: accent }}>.</span>
+          start<span style={{ color: accent }}>.</span>beta version
         </button>
 
         <button
@@ -573,15 +619,15 @@ style={{background:accent}}
 >
 START
 </button>
-
-
 <button
-onClick={makeSmaller}
-disabled={stuckLevel>=3}
-className="soft-button rounded-full px-4 py-2 text-xs text-neutral-400 disabled:opacity-20"
+  onClick={makeSmaller}
+  disabled={stuckLevel >= 3}
+  className="soft-button rounded-full px-4 py-2 text-xs text-neutral-400 disabled:opacity-20"
 >
-Make it smaller
+  Make it smaller
 </button>
+
+
 
 </div>
 
@@ -607,6 +653,7 @@ Make it smaller
             </p>
 
             <div className="mt-12 flex flex-col items-center gap-3">
+              {!breakMode && !continuationFocus && (
               <button
                 onClick={() => {
                   markSkipped();
@@ -617,80 +664,129 @@ Make it smaller
               >
                 I'm stuck
               </button>
+              )}
+
+              
+            </div>
+            
+          </div>
+        </main>
+      )}
+
+     {/* DONE */}
+{phase === "done" && (
+  <main className="fade-in mx-auto flex min-h-[calc(100vh-90px)] w-full max-w-2xl flex-col justify-center px-6 pb-20">
+    <div className="mx-auto w-full max-w-md text-center">
+
+      <div
+        className="mx-auto mb-7 flex h-12 w-12 items-center justify-center rounded-full text-xl"
+        style={{ background: accent }}
+      >
+        ✓
+      </div>
+
+      <h1 className="text-4xl font-semibold tracking-[-0.055em]">
+        That counts.
+      </h1>
+
+      {!breakMode ? (
+        <>
+          <p className="mt-3 text-sm text-neutral-500">
+            What happened?
+          </p>
+
+          {continueMode ? (
+            /* KEEP GOING → only show the two time choices */
+            <div className="mt-9 flex flex-col items-center gap-3">
+
+              <p className="text-sm text-neutral-500">
+                How much longer?
+              </p>
+
+              <button
+                onClick={() => continueFocus(10)}
+                className="soft-button rounded-full border border-neutral-200 bg-white px-7 py-3 text-sm"
+              >
+                Focus a little more · 10 min
+              </button>
+
+              <button
+                onClick={() => continueFocus(25)}
+                className="soft-button rounded-full border border-neutral-200 bg-white px-7 py-3 text-sm"
+              >
+                Deep focus · 25 min
+              </button>
+
+            </div>
+          ) : (
+            /* NORMAL TIMER FINISHED → show the 3 choices */
+            <div className="mt-9 flex flex-col items-center gap-3">
 
               <button
                 onClick={completeTask}
-                className="rounded-full px-4 py-2 text-xs text-neutral-400 transition hover:text-neutral-700"
+                className="start-button rounded-full px-8 py-4 text-sm font-semibold"
+                style={{ background: accent }}
               >
-                Done
+                TASK DONE
               </button>
-            </div>
-          </div>
-        </main>
-      )}
-
-      {/* DONE */}
-      {phase === "done" && (
-        <main className="fade-in mx-auto flex min-h-[calc(100vh-90px)] w-full max-w-2xl flex-col justify-center px-6 pb-20">
-          <div className="mx-auto w-full max-w-md text-center">
-            <div
-              className="mx-auto mb-7 flex h-12 w-12 items-center justify-center rounded-full text-xl"
-              style={{ background: accent }}
-            >
-              ✓
-            </div>
-
-            <h1 className="text-4xl font-semibold tracking-[-0.055em]">
-              That counts.
-            </h1>
-
-            <p className="mt-3 text-sm text-neutral-500">
-              You did the thing.
-            </p>
-
-            <div className="mt-9 flex flex-col items-center gap-3">
-              <p className="mt-8 text-sm text-neutral-500">
-  Want to keep going?
-</p>
-
-<div className="mt-4 flex justify-center gap-2">
-
-<button
-onClick={() => continueFocus(10)}
-className="soft-button rounded-full border border-neutral-200 bg-white px-4 py-2 text-sm"
->
-10 min
-</button>
-
-<button
-onClick={() => continueFocus(25)}
-className="soft-button rounded-full border border-neutral-200 bg-white px-4 py-2 text-sm"
->
-25 min
-</button>
-
-<button
-onClick={() => continueFocus(45)}
-className="soft-button rounded-full border border-neutral-200 bg-white px-4 py-2 text-sm"
->
-45 min
-</button>
-
-</div>
 
               <button
-                onClick={() => {
-                  setCurrentTask(null);
-                  setPhase("home");
-                }}
+                onClick={() => setContinueMode(true)}
+                className="soft-button rounded-full border border-neutral-200 bg-white px-7 py-3 text-sm"
+              >
+                KEEP GOING
+              </button>
+
+              <button
+                onClick={notYet}
                 className="soft-button rounded-full px-5 py-2 text-xs text-neutral-400"
               >
-                I'm done for now
+                I CANNOT FOCUS
               </button>
+
             </div>
+          )}
+        </>
+      ) : (
+        /* BREAK */
+        <>
+          <p className="mt-3 text-sm leading-6 text-neutral-500">
+            Avoid digital devices. Walk, drink some water, stretch, nap, or meditate.
+          </p>
+
+          <div className="mt-9 flex flex-col items-center gap-3">
+
+            <button
+              onClick={() => startBreak(2)}
+              className="soft-button rounded-full border border-neutral-200 bg-white px-7 py-3 text-sm"
+            >
+              2 min break
+            </button>
+
+            <button
+              onClick={() => startBreak(5)}
+              className="soft-button rounded-full border border-neutral-200 bg-white px-7 py-3 text-sm"
+            >
+              5 min break
+            </button>
+
+            <button
+              onClick={() => {
+                setBreakMode(false);
+                setPhase("next");
+              }}
+              className="soft-button rounded-full px-5 py-2 text-xs text-neutral-400"
+            >
+              SKIP BREAK
+            </button>
+
           </div>
-        </main>
+        </>
       )}
+
+    </div>
+  </main>
+)}
 
       {/* RESET */}
       {phase === "reset" && (
