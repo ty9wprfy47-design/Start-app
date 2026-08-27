@@ -1,5 +1,10 @@
 "use client";
-import React, { useEffect, useMemo, useState } from "react";
+import React, {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 type Phase = "home" | "next" | "focus" | "done" | "reset";
 
@@ -17,6 +22,98 @@ const accent = "#F2C94C";
 
 function makeId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+let audioContext: AudioContext | null = null;
+
+function getAudioContext() {
+  if (typeof window === "undefined") return null;
+
+  const AudioContextClass =
+    window.AudioContext ||
+    (window as typeof window & {
+      webkitAudioContext?: typeof AudioContext;
+    }).webkitAudioContext;
+
+  if (!AudioContextClass) return null;
+
+  if (!audioContext) {
+    audioContext = new AudioContextClass();
+  }
+
+  return audioContext;
+}
+
+function unlockAudio() {
+  const ctx = getAudioContext();
+
+  if (!ctx) return;
+
+  if (ctx.state === "suspended") {
+    ctx.resume().catch(() => {});
+  }
+}
+
+function playCompletionChime() {
+  const ctx = getAudioContext();
+
+  if (!ctx) return;
+
+  if (ctx.state === "suspended") {
+    ctx.resume().catch(() => {});
+  }
+
+  const now = ctx.currentTime;
+
+  const notes = [
+    {
+      frequency: 659.25,
+      start: 0,
+      duration: 0.55,
+    },
+    {
+      frequency: 783.99,
+      start: 0.14,
+      duration: 0.65,
+    },
+    {
+      frequency: 1046.5,
+      start: 0.28,
+      duration: 0.9,
+    },
+  ];
+
+  notes.forEach(({ frequency, start, duration }) => {
+    const oscillator = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    oscillator.type = "sine";
+
+    oscillator.frequency.setValueAtTime(
+      frequency,
+      now + start,
+    );
+
+    gain.gain.setValueAtTime(
+      0.001,
+      now + start,
+    );
+
+    gain.gain.exponentialRampToValueAtTime(
+      0.055,
+      now + start + 0.025,
+    );
+
+    gain.gain.exponentialRampToValueAtTime(
+      0.001,
+      now + start + duration,
+    );
+
+    oscillator.connect(gain);
+    gain.connect(ctx.destination);
+
+    oscillator.start(now + start);
+    oscillator.stop(now + start + duration);
+  });
 }
 
 function cleanTask(text: string) {
@@ -101,6 +198,39 @@ export default function App() {
   const [energy, setEnergy] = useState<"low" | "okay" | "high" | null>(null);
 
   const [showSettings, setShowSettings] = useState(false);
+ const [showReturnPrompt, setShowReturnPrompt] = useState(false);
+const [wasAway, setWasAway] = useState(false);
+const [sessionEndAt, setSessionEndAt] = useState<number | null>(null);
+const [showTaskList, setShowTaskList] = useState(false);
+const [showDistractedMessage, setShowDistractedMessage] = useState(false);
+const [awaySessionEndAt, setAwaySessionEndAt] = useState<number | null>(null);
+
+const timerFinishedRef = useRef(false);
+useEffect(() => {
+  if (phase !== "focus" || sessionEndAt === null) return;
+
+  timerFinishedRef.current = false;
+
+  const interval = window.setInterval(() => {
+    const remaining = Math.max(
+      0,
+      Math.ceil((sessionEndAt - Date.now()) / 1000),
+    );
+
+    setSecondsLeft(remaining);
+
+    if (remaining === 0 && !timerFinishedRef.current) {
+      timerFinishedRef.current = true;
+
+      window.clearInterval(interval);
+      setSessionEndAt(null);
+      playCompletionChime();
+      setPhase("done");
+    }
+  }, 250);
+
+  return () => window.clearInterval(interval);
+}, [phase, sessionEndAt]);
 
   useEffect(() => {
     try {
@@ -131,29 +261,55 @@ export default function App() {
     }
   }, [tasks, currentTask]);
 
-  useEffect(() => {
-    if (phase !== "focus") return;
 
-   if (secondsLeft <= 0) {
-  if (breakMode) {
-    setBreakMode(false);
-    setPhase("next");
-  } else {
-    setContinuationFocus(false);
-    setContinueMode(false);
-    setPhase("done");
-  }
+useEffect(() => {
+  const handleVisibilityChange = () => {
+    if (document.visibilityState === "hidden") {
+      if (
+        phase === "focus" &&
+        sessionEndAt !== null &&
+        !wasAway
+      ) {
+        const remaining = Math.max(
+          0,
+          Math.ceil((sessionEndAt - Date.now()) / 1000),
+        );
 
-  return;
-}
+        setSecondsLeft(remaining);
 
-    const timer = window.setInterval(() => {
-      setSecondsLeft((value) => Math.max(0, value - 1));
-    }, 1000);
+        // Save the original time when the timer was supposed to end
+        setAwaySessionEndAt(sessionEndAt);
 
-    return () => window.clearInterval(timer);
-  }, [phase, secondsLeft]);
+        // Pause the timer
+        setSessionEndAt(null);
+        setWasAway(true);
+      }
 
+      return;
+    }
+
+    if (
+      document.visibilityState === "visible" &&
+      wasAway &&
+      phase === "focus"
+    ) {
+      setShowReturnPrompt(true);
+      setWasAway(false);
+    }
+  };
+
+  document.addEventListener(
+    "visibilitychange",
+    handleVisibilityChange,
+  );
+
+  return () => {
+    document.removeEventListener(
+      "visibilitychange",
+      handleVisibilityChange,
+    );
+  };
+}, [phase, sessionEndAt, wasAway]);
   const activeTasks = useMemo(
     () => tasks.filter((task) => !task.completed),
     [tasks],
@@ -218,13 +374,21 @@ setPhase("next");
 setInput("");
   }
 
-  function startFocus() {
+ function startFocus() {
   if (!currentTask || !firstActionInput.trim()) return;
+
+  unlockAudio();
 
   setContinuationFocus(false);
   setContinueMode(false);
   setBreakMode(false);
-  setSecondsLeft(minutes * 60);
+  setWasAway(false);
+  setShowReturnPrompt(false);
+
+  const duration = minutes * 60;
+
+  setSecondsLeft(duration);
+  setSessionEndAt(Date.now() + duration * 1000);
   setPhase("focus");
 }
 
@@ -265,23 +429,39 @@ setInput("");
 function notYet() {
   if (!currentTask) return;
 
+  setSessionEndAt(null);
+  setContinuationFocus(false);
+  setContinueMode(false);
   setBreakMode(true);
   setPhase("done");
 }
 function startBreak(minutes: number) {
+  const duration = minutes * 60;
+
   setBreakMode(true);
+  setWasAway(false);
+  setShowReturnPrompt(false);
   setMinutes(minutes);
-  setSecondsLeft(minutes * 60);
+  setSecondsLeft(duration);
+  setSessionEndAt(Date.now() + duration * 1000);
   setPhase("focus");
 }
 function continueFocus(time: number) {
+  unlockAudio();
+
+  const duration = time * 60;
+
   setContinuationFocus(true);
-  setMinutes(time);
-  setSecondsLeft(time * 60);
   setContinueMode(false);
   setBreakMode(false);
+  setWasAway(false);
+  setShowReturnPrompt(false);
+  setMinutes(time);
+  setSecondsLeft(duration);
+  setSessionEndAt(Date.now() + duration * 1000);
   setPhase("focus");
 }
+  
  
 
   function nextTask() {
@@ -393,6 +573,11 @@ function continueFocus(time: number) {
   const completedCount = tasks.filter(
     (task) => task.completed,
   ).length;
+  const totalTaskCount = tasks.length;
+
+const currentTaskIndex = currentTask
+  ? tasks.findIndex((task) => task.id === currentTask.id)
+  : -1;
 
   return (
     <div className="min-h-screen bg-[#FAF9F5] text-[#171717]">
@@ -636,42 +821,120 @@ START
 </main>
 )} 
 
-      {/* FOCUS */}
-      {phase === "focus" && currentTask && (
-        <main className="fade-in mx-auto flex min-h-[calc(100vh-90px)] w-full max-w-2xl flex-col justify-center px-6 pb-20">
-          <div className="mx-auto w-full max-w-md text-center">
-            <p className="mb-4 text-[11px] font-semibold uppercase tracking-[0.22em] text-neutral-400">
-              {currentTask.text}
-            </p>
+  {/* FOCUS */}
+{phase === "focus" && currentTask && (
+  <main className="fade-in mx-auto flex min-h-[calc(100vh-90px)] w-full max-w-2xl flex-col justify-center px-6 pb-20">
+    <div className="mx-auto w-full max-w-md text-center">
 
-            <div className="text-[82px] font-light tracking-[-0.07em] sm:text-[110px]">
-              {formatTime(secondsLeft)}
-            </div>
+      <p className="mb-3 text-[11px] font-semibold uppercase tracking-[0.22em] text-neutral-400">
+        {currentTask.text}
+      </p>
 
-            <p className="mx-auto mt-2 max-w-sm text-[15px] leading-6 text-neutral-500">
-              
-            </p>
+      <p className="mx-auto max-w-sm text-sm text-neutral-500">
+        {firstActionInput}
+      </p>
 
-            <div className="mt-12 flex flex-col items-center gap-3">
-              {!breakMode && !continuationFocus && (
-              <button
-                onClick={() => {
-                  markSkipped();
-                  makeSmaller();
-                  setPhase("next");
-                }}
-                className="soft-button rounded-full border border-neutral-200 bg-white px-6 py-3 text-sm"
-              >
-                I'm stuck
-              </button>
-              )}
+      <div className="mt-6 text-[82px] font-light tracking-[-0.07em] sm:text-[110px]">
+        {formatTime(secondsLeft)}
+      </div>
 
-              
-            </div>
-            
+      {/* Task progress */}
+      {totalTaskCount > 0 && (
+        <div className="mx-auto mt-7 w-full max-w-sm">
+
+          <button
+            onClick={() => setShowTaskList((value) => !value)}
+            className="soft-button mx-auto flex items-center gap-2 rounded-full px-3 py-2 text-xs text-neutral-400"
+          >
+            <span>
+              {completedCount} of {totalTaskCount} tasks
+            </span>
+
+            <span className="text-[10px]">
+              {showTaskList ? "↑" : "↓"}
+            </span>
+          </button>
+
+          {/* Small progress line */}
+          <div className="mx-auto mt-2 h-1 w-32 overflow-hidden rounded-full bg-neutral-100">
+            <div
+              className="h-full rounded-full transition-all duration-300"
+              style={{
+                width: `${
+                  totalTaskCount === 0
+                    ? 0
+                    : (completedCount / totalTaskCount) * 100
+                }%`,
+                background: accent,
+              }}
+            />
           </div>
-        </main>
+
+          {/* Task list */}
+          {showTaskList && (
+            <div className="fade-in mt-4 rounded-2xl border border-neutral-200 bg-white p-4 text-left shadow-[0_8px_30px_rgba(0,0,0,0.035)]">
+
+              <div className="space-y-3">
+                {tasks.map((task) => {
+                  const isCurrent =
+                    task.id === currentTask.id;
+
+                  return (
+                    <div
+                      key={task.id}
+                      className={`flex items-start gap-3 text-sm ${
+                        isCurrent
+                          ? "font-medium text-neutral-900"
+                          : task.completed
+                            ? "text-neutral-300"
+                            : "text-neutral-500"
+                      }`}
+                    >
+                      <span className="mt-[1px] w-4 shrink-0 text-center">
+                        {task.completed
+                          ? "✓"
+                          : isCurrent
+                            ? "●"
+                            : "○"}
+                      </span>
+
+                      <span
+                        className={
+                          task.completed
+                            ? "line-through"
+                            : ""
+                        }
+                      >
+                        {task.text}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+
+            </div>
+          )}
+        </div>
       )}
+
+      <div className="mt-10 flex flex-col items-center gap-3">
+        {!breakMode && !continuationFocus && (
+          <button
+            onClick={() => {
+              markSkipped();
+              makeSmaller();
+              setPhase("next");
+            }}
+            className="soft-button rounded-full border border-neutral-200 bg-white px-6 py-3 text-sm"
+          >
+            I'm stuck
+          </button>
+        )}
+      </div>
+
+    </div>
+  </main>
+)}  
 
      {/* DONE */}
 {phase === "done" && (
@@ -772,9 +1035,12 @@ START
 
             <button
               onClick={() => {
-                setBreakMode(false);
-                setPhase("next");
-              }}
+  setBreakMode(false);
+  setContinuationFocus(false);
+  setContinueMode(false);
+  setSessionEndAt(null);
+  setPhase("next");
+}}
               className="soft-button rounded-full px-5 py-2 text-xs text-neutral-400"
             >
               SKIP BREAK
@@ -913,7 +1179,86 @@ START
           </div>
         </div>
       )}
+      {showDistractedMessage && (
+  <div className="fixed top-6 left-1/2 z-50 -translate-x-1/2">
+    <div className="fade-in rounded-full bg-black px-5 py-3 text-sm text-white shadow-lg">
+      No worries. You're back now. Let's keep going.
+    </div>
+  </div>
+)}
+{showReturnPrompt && phase === "focus" && (
+  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/10 px-6">
+    <div className="fade-in w-full max-w-sm rounded-[28px] bg-white p-7 text-center shadow-2xl">
 
+      <h2 className="text-xl font-semibold tracking-[-0.03em]">
+        Welcome back.
+      </h2>
+
+      <p className="mt-3 text-sm leading-6 text-neutral-500">
+     Your focus session paused while you were away.
+      </p>
+
+      <div className="mt-7 flex flex-col items-center gap-3">
+
+        <button
+         onClick={() => {
+  const remaining = Math.max(
+    0,
+    Math.ceil(
+      ((awaySessionEndAt ?? Date.now()) - Date.now()) / 1000
+    ),
+  );
+
+  setShowReturnPrompt(false);
+  setWasAway(false);
+  setAwaySessionEndAt(null);
+
+  if (remaining <= 0) {
+    setSecondsLeft(0);
+    playCompletionChime();
+    setPhase("done");
+  } else {
+    setSecondsLeft(remaining);
+    setSessionEndAt(Date.now() + remaining * 1000);
+  }
+}}
+        >
+         
+  I WAS WORKING
+</button>
+<button
+ onClick={() => {
+  const remaining = secondsLeft;
+
+  setShowReturnPrompt(false);
+  setWasAway(false);
+  setAwaySessionEndAt(null);
+
+  setShowDistractedMessage(true);
+
+  window.setTimeout(() => {
+    setShowDistractedMessage(false);
+  }, 2500);
+
+  if (remaining > 0) {
+    setSessionEndAt(Date.now() + remaining * 1000);
+  } else {
+    setSecondsLeft(0);
+    playCompletionChime();
+    setPhase("done");
+  }
+}}
+  className="start-button rounded-full px-8 py-3 text-sm font-semibold text-black"
+  style={{ background: accent }}
+>
+  I GOT DISTRACTED
+</button>
+
+      </div>
+
+    </div>
+  </div>
+)}
       {/* Tiny footer */}
       <div className="pointer-events-none fixed bottom-5 left-0 right-0 text-center">
         <span className="text-[9px] font-medium uppercase tracking-[0.25em] text-neutral-300">
